@@ -43,7 +43,12 @@ CREATE TABLE public.events (
     description_en text,
     municipality text[],
     title_sl text,
-    description_sl text
+    description_sl text,
+    retry_count integer,
+    translation_status text,
+    attempts integer DEFAULT 0,
+    next_attempt_at timestamp with time zone,
+    last_error text
 );
 
 

@@ -2,17 +2,18 @@ import asyncio, aiohttp, asyncpg, hashlib, logging, os, pytz, re, json
 import cyrtranslit
 import httpx
 from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 from bs4 import BeautifulSoup
 from groq import Groq
 
 
 DB_URL = os.getenv("DATABASE_URL")
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
-TZ = pytz.timezone("Europe/Belgrade")
+TZ = ZoneInfo("Europe/Belgrade")
 
-# Initialize Groq client with custom httpx client that bypasses proxy (trust_env=False)
-# The proxy (v.ss.ru:8888) blocks CONNECT requests to api.groq.com
-groq_client = Groq(api_key=GROQ_API_KEY, http_client=httpx.Client(trust_env=False, timeout=30)) if GROQ_API_KEY else None
+# Initialize Groq client. Direct (trust_env=False) requests to api.groq.com now
+# get HTTP 403 from Groq; the proxy (v.ss.ru:8888) works, so keep trust_env on.
+groq_client = Groq(api_key=GROQ_API_KEY, http_client=httpx.Client(trust_env=True, timeout=30)) if GROQ_API_KEY else None
 
 # Translation retry policy: max attempts per event, exponential backoff base/cap (seconds)
 MAX_TRANSLATION_ATTEMPTS = 5
@@ -210,6 +211,10 @@ async def save_event(conn, event):
             else: end_t = event['start_time'] + timedelta(days=2)
         elif end_t.hour == 0 and end_t.minute == 0 and end_t.second == 0:
             end_t = end_t.replace(hour=23, minute=59, second=59)
+        # Overnight windows (e.g. electricity 22:00-06:00) parse as end < start;
+        # the end belongs to the next day.
+        if end_t and end_t < event['start_time']:
+            end_t = end_t + timedelta(days=1)
 
         row = await conn.fetchrow("SELECT id FROM events WHERE hash_id = $1", event['hash_id'])
         
@@ -278,7 +283,8 @@ async def scrape_electricity(session):
                             start_time = start_time.replace(hour=int(h1), minute=int(m1))
                             end_time = start_time.replace(hour=int(h2), minute=int(m2))
                         events.append({'category': 'electricity', 'title_sr': f"Струја ({t_rng}): {m_sr}", 'description_sr': f"Општина: {m_sr}\nВреме: {t_rng}\nУлице: {strs}", 'region': "Beograd", 'municipalities': detect_municipalities(m_sr), 'start_time': start_time, 'end_time': end_time, 'source_url': url, 'hash_id': hashlib.sha256(f"elec:{strs[:50]}:{start_time.date()}".encode()).hexdigest()})
-        except: pass
+        except Exception as e:
+            logging.warning(f"Electricity page error {url}: {type(e).__name__}: {e}")
     return events
 
 async def scrape_water(session):
@@ -460,27 +466,49 @@ async def scrape_transport(session):
 
 async def scrape_traffic_official(session):
     events = []
+    base = "https://www.bgsaobracaj.rs"
     for p in range(0, 3):
-        url = f"https://www.bgsaobracaj.rs/vesti?page={p}"
+        url = f"{base}/vesti?page={p}"
         try:
             async with session.get(url, headers=HEADERS, timeout=15) as resp:
+                if resp.status != 200:
+                    logging.warning(f"Traffic list HTTP {resp.status} for {url}")
+                    continue
                 soup = BeautifulSoup(await resp.text(), 'lxml')
-                for post in soup.select('#posts > div'):
-                    title_a = post.select_one('.entry-title h2 a')
-                    if not title_a: continue
-                    t_text, pub_date = title_a.get_text(strip=True), post.select('.entry-meta li')[0].get_text(strip=True)
+                # Site redesign (Nov 2026): posts are <article class="civic-news-card">.
+                for post in soup.select('article.civic-news-card'):
+                    title_a = post.select_one('.civic-news-card__title a') or post.select_one('h2 a')
+                    if not title_a:
+                        continue
+                    t_text = title_a.get_text(strip=True)
+                    href = title_a.get('href') or url
+                    if href.startswith('/'):
+                        href = base + href
+                    time_el = post.select_one('time[datetime]')
+                    date_el = post.select_one('.civic-news-card__date')
+                    pub_date = (time_el.get('datetime') if time_el else None) or (date_el.get_text(strip=True) if date_el else "")
                     s_pub, _ = parse_dates(pub_date)
                     s_date, e_date = (s_pub or datetime.now(TZ)), None
+                    excerpt_el = post.select_one('.civic-news-card__excerpt')
+                    desc = excerpt_el.get_text(" ", strip=True) if excerpt_el else post.get_text(" ", strip=True)
                     try:
-                        async with session.get(title_a['href'], headers=HEADERS, timeout=5) as in_resp:
+                        async with session.get(href, headers=HEADERS, timeout=8) as in_resp:
                             in_soup = BeautifulSoup(await in_resp.text(), 'lxml')
-                            itxt = in_soup.get_text()
+                            content_el = in_soup.select_one('.entry-content, article .content, article')
+                            itxt = content_el.get_text(" ", strip=True) if content_el else in_soup.get_text(" ", strip=True)
                             s_in, e_in = parse_dates(itxt)
                             if s_in: s_date = s_in
                             if e_in: e_date = e_in
-                    except: pass
-                    events.append({'category': 'traffic', 'title_sr': t_text, 'description_sr': post.select_one('.entry-content').get_text(strip=True), 'region': "Beograd", 'municipalities': detect_municipalities(t_text), 'start_time': s_date.replace(hour=7, minute=0), 'end_time': e_date, 'source_url': title_a['href'], 'hash_id': hashlib.sha256(f"traffic:{t_text}:{s_date.date()}".encode()).hexdigest()})
-        except: pass
+                            if content_el:
+                                desc = content_el.get_text(" ", strip=True)[:2000]
+                    except Exception as e:
+                        logging.warning(f"Traffic detail error {href}: {type(e).__name__}: {e}")
+                    # Guard against dates picked from page footers/unrelated text.
+                    if e_date and (e_date < s_date or e_date > s_date + timedelta(days=180)):
+                        e_date = None
+                    events.append({'category': 'traffic', 'title_sr': t_text, 'description_sr': desc, 'region': "Beograd", 'municipalities': detect_municipalities(t_text), 'start_time': s_date.replace(hour=7, minute=0, second=0, microsecond=0), 'end_time': e_date, 'source_url': href, 'hash_id': hashlib.sha256(f"traffic:{t_text}:{s_date.date()}".encode()).hexdigest()})
+        except Exception as e:
+            logging.warning(f"Traffic list error {url}: {type(e).__name__}: {e}")
     return events
 
 async def scrape_connectivity(session):
@@ -522,16 +550,36 @@ async def scrape_heating(session):
     url = "https://beoelektrane.co.rs/poremecaji-u-snabdevanju/"
     events = []
     try:
-        async with session.get(url, headers=HEADERS, timeout=15) as resp:
+        async with session.get(url, headers=HEADERS, timeout=20) as resp:
+            if resp.status != 200:
+                logging.warning(f"Heating HTTP {resp.status}")
+                return events
             soup = BeautifulSoup(await resp.text(), 'lxml')
-            for post in soup.select('.blog_holder article, article'):
-                title_h = post.find(['h2', 'h3', 'h4'])
-                if not title_h: continue
-                t_text, desc = title_h.get_text(strip=True), post.get_text(strip=True)
-                s_date, e_date = parse_dates(t_text + desc)
-                s_date = s_date or datetime.now(TZ)
-                events.append({'category': 'heating', 'title_sr': f"Грејање: {t_text}", 'description_sr': desc, 'region': "Beograd", 'municipalities': detect_municipalities(t_text + desc), 'start_time': s_date.replace(hour=6, minute=0), 'end_time': e_date or s_date.replace(hour=23, minute=59), 'source_url': url, 'hash_id': hashlib.sha256(f"heat:{t_text}:{s_date.date()}".encode()).hexdigest()})
-    except: pass
+            # The page is one report block, not a list of posts: it lists current
+            # heating outages as plain text inside a single <article>.
+            article = soup.select_one('article') or soup.select_one('.content')
+            if not article:
+                logging.warning("Heating: no article/content block found")
+                return events
+            text = article.get_text(" ", strip=True)
+            if "prekid" not in text.lower():
+                logging.info("Heating: no current outage report")
+                return events
+            now = datetime.now(TZ)
+            start = now.replace(minute=0, second=0, microsecond=0)
+            events.append({
+                'category': 'heating',
+                'title_sr': "Грејање: тренутни прекид у испоруци топлотне енергије",
+                'description_sr': text,
+                'region': "Beograd",
+                'municipalities': detect_municipalities(text),
+                'start_time': start,
+                'end_time': start.replace(hour=23, minute=59, second=59),
+                'source_url': url,
+                'hash_id': hashlib.sha256(f"heat:{start.date()}".encode()).hexdigest(),
+            })
+    except Exception as e:
+        logging.error(f"Heating error: {type(e).__name__}: {e}")
     return events
 
 async def scrape_air_quality(session):
@@ -637,6 +685,16 @@ async def run_translator():
     models = ["qwen/qwen3.8-27b", "openai/gpt-oss-120b"]
 
     while True:
+        # A row left in 'processing' after a crash/restart would never be retried;
+        # put stale 'processing' rows back into the queue.
+        await conn.execute("""
+            UPDATE events
+            SET translation_status='pending', next_attempt_at=now()
+            WHERE translation_status='processing'
+              AND (next_attempt_at IS NULL OR next_attempt_at <= now())
+              AND created_at < now() - interval '10 minutes'
+        """)
+
         # Queue: pending events ready for translation OR failed events within retry budget, past their backoff time
         events = await conn.fetch("""
             SELECT id, title_sr, description_sr, attempts
@@ -693,7 +751,9 @@ async def run_scraper():
     async with aiohttp.ClientSession() as session:
         while True:
             logging.info("Scrape cycle starting...")
-            tasks = [scrape_electricity(session), scrape_water(session), scrape_transport(session), scrape_traffic_official(session), scrape_heating(session), scrape_air_quality(session), scrape_connectivity(session)]
+            # connectivity is intentionally not collected: SBB/MTS/Yettel pages
+            # changed or return 404 (2026-12-04) and the category is not shown in UI.
+            tasks = [scrape_electricity(session), scrape_water(session), scrape_transport(session), scrape_traffic_official(session), scrape_heating(session), scrape_air_quality(session)]
             results = await asyncio.gather(*tasks)
             for sublist in results:
                 for e in sublist: await save_event(conn, e)
