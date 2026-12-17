@@ -216,31 +216,42 @@ async def save_event(conn, event):
         if end_t and end_t < event['start_time']:
             end_t = end_t + timedelta(days=1)
 
-        row = await conn.fetchrow("SELECT id FROM events WHERE hash_id = $1", event['hash_id'])
+        row = await conn.fetchrow("SELECT id, title_sr, description_sr FROM events WHERE hash_id = $1", event['hash_id'])
         
         t_ru = event.get('title_ru')
         t_en = event.get('title_en')
         d_ru = event.get('description_ru')
         d_en = event.get('description_en')
         t_status = event.get('translation_status', 'pending')
+        # Ecology events ship their own translations; do not queue them for the LLM.
+        pretranslated = bool(t_ru and t_en and d_ru and d_en)
 
         if row:
+            text_changed = row['title_sr'] != event['title_sr'] or (row['description_sr'] or "") != clean_sr
+            reset = text_changed and not pretranslated
             await conn.execute("""
-                UPDATE events SET 
+                UPDATE events SET
+                    start_time = CASE WHEN $7 THEN $8 ELSE start_time END,
                     end_time = $1,
-                    municipality = $2,
+                    municipality = COALESCE($2, municipality),
                     title_sr = $3,
                     description_sr = $4,
                     title_sl = $5,
                     description_sl = $6,
-                    title_ru = COALESCE($7, title_ru),
-                    title_en = COALESCE($8, title_en),
-                    description_ru = COALESCE($9, description_ru),
-                    description_en = COALESCE($10, description_en),
-                    translation_status = COALESCE($11, translation_status)
-                WHERE hash_id = $12
+                    title_ru = CASE WHEN $9 THEN $10 ELSE COALESCE($10, title_ru) END,
+                    title_en = CASE WHEN $9 THEN $11 ELSE COALESCE($11, title_en) END,
+                    description_ru = CASE WHEN $9 THEN $12 ELSE COALESCE($12, description_ru) END,
+                    description_en = CASE WHEN $9 THEN $13 ELSE COALESCE($13, description_en) END,
+                    translation_status = CASE WHEN $9 THEN $14 ELSE COALESCE($15, translation_status) END,
+                    attempts = CASE WHEN $9 THEN 0 ELSE attempts END,
+                    next_attempt_at = CASE WHEN $9 THEN now() ELSE next_attempt_at END,
+                    last_error = CASE WHEN $9 THEN NULL ELSE last_error END
+                WHERE hash_id = $16
             """, end_t, munis if munis else None, event['title_sr'], clean_sr, to_latin(event['title_sr']), to_latin(clean_sr),
-               t_ru, t_en, d_ru, d_en, t_status if t_status == 'success' else None, event['hash_id'])
+               bool(event.get('update_start_time')), event['start_time'],
+               reset, t_ru, t_en, d_ru, d_en,
+               'success' if pretranslated else 'pending',
+               t_status if t_status == 'success' else None, event['hash_id'])
             return
 
         logging.info(f"Saving new: {event['category']} - {event['title_sr'][:30]}")
@@ -249,9 +260,10 @@ async def save_event(conn, event):
             INSERT INTO events (category, title_sr, title_sl, description_sr, description_sl, region, municipality, start_time, end_time, source_url, hash_id, translation_status, title_ru, title_en, description_ru, description_en, attempts, next_attempt_at)
             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
         """, event['category'], event['title_sr'], to_latin(event['title_sr']), clean_sr, to_latin(clean_sr), 
-           event['region'], munis if munis else None, event['start_time'], end_t, event['source_url'], event['hash_id'], t_status,
+           event.get('region'), munis if munis else None, event['start_time'], end_t, event['source_url'], event['hash_id'], t_status,
            t_ru, t_en, d_ru, d_en, 0, datetime.now(TZ))
-    except Exception as e: logging.error(f"Save error: {e}")
+    except Exception as e:
+        logging.error(f"Save error: {type(e).__name__}: {e}")
 
 async def scrape_electricity(session):
     events = []
@@ -282,7 +294,7 @@ async def scrape_electricity(session):
                             h1, m1, h2, m2 = h_match.groups()
                             start_time = start_time.replace(hour=int(h1), minute=int(m1))
                             end_time = start_time.replace(hour=int(h2), minute=int(m2))
-                        events.append({'category': 'electricity', 'title_sr': f"Струја ({t_rng}): {m_sr}", 'description_sr': f"Општина: {m_sr}\nВреме: {t_rng}\nУлице: {strs}", 'region': "Beograd", 'municipalities': detect_municipalities(m_sr), 'start_time': start_time, 'end_time': end_time, 'source_url': url, 'hash_id': hashlib.sha256(f"elec:{strs[:50]}:{start_time.date()}".encode()).hexdigest()})
+                        events.append({'category': 'electricity', 'title_sr': f"Струја ({t_rng}): {m_sr}", 'description_sr': f"Општина: {m_sr}\nВреме: {t_rng}\nУлице: {strs}", 'region': "Beograd", 'municipalities': detect_municipalities(m_sr), 'start_time': start_time, 'end_time': end_time, 'source_url': url, 'hash_id': hashlib.sha256(f"elec:{strs[:50]}:{start_time.date()}".encode()).hexdigest(), 'update_start_time': True})
         except Exception as e:
             logging.warning(f"Electricity page error {url}: {type(e).__name__}: {e}")
     return events
@@ -306,7 +318,7 @@ async def scrape_water(session):
                     if not e_date: e_date = s_date.replace(hour=23, minute=59)
                     clean_title = t_text
                     if re.match(r'^\d{1,2}[\./\s]+\d.[\./\s]+\d{4}\.?$', t_text): clean_title = f"Водовод: Радови {t_text}"
-                    events.append({'category': 'water', 'title_sr': clean_title, 'description_sr': desc, 'region': "Beograd", 'municipalities': detect_municipalities(clean_title + " " + desc), 'start_time': s_date.replace(hour=8, minute=0), 'end_time': e_date, 'source_url': url_plan, 'hash_id': hashlib.sha256(f"water_plan:{clean_title}:{s_date.date()}".encode()).hexdigest(), 'translation_status': 'pending'})
+                    events.append({'category': 'water', 'title_sr': clean_title, 'description_sr': desc, 'region': "Beograd", 'municipalities': detect_municipalities(clean_title + " " + desc), 'start_time': s_date.replace(hour=8, minute=0), 'end_time': e_date, 'source_url': url_plan, 'hash_id': hashlib.sha256(f"water_plan:{clean_title}:{s_date.date()}".encode()).hexdigest(), 'translation_status': 'pending', 'update_start_time': True})
 
                 content = soup.select_one('.entry-content, main, article')
                 if content:
@@ -320,7 +332,7 @@ async def scrape_water(session):
                                 desc = " ".join(current_desc)
                                 s_date, e_date = parse_dates(current_title + " " + desc)
                                 s_date = s_date or datetime.now(TZ)
-                                events.append({'category': 'water', 'title_sr': current_title, 'description_sr': desc, 'region': "Beograd", 'municipalities': detect_municipalities(current_title + " " + desc), 'start_time': s_date.replace(hour=8, minute=0), 'end_time': (e_date or s_date.replace(hour=23, minute=59)), 'source_url': url_plan, 'hash_id': hashlib.sha256(f"water_plan:{current_title}".encode()).hexdigest(), 'translation_status': 'pending'})
+                                events.append({'category': 'water', 'title_sr': current_title, 'description_sr': desc, 'region': "Beograd", 'municipalities': detect_municipalities(current_title + " " + desc), 'start_time': s_date.replace(hour=8, minute=0), 'end_time': (e_date or s_date.replace(hour=23, minute=59)), 'source_url': url_plan, 'hash_id': hashlib.sha256(f"water_plan:{current_title}".encode()).hexdigest(), 'translation_status': 'pending', 'update_start_time': True})
                             current_title = txt
                             current_desc = []
                         elif current_title:
@@ -329,7 +341,7 @@ async def scrape_water(session):
                         desc = " ".join(current_desc)
                         s_date, e_date = parse_dates(current_title + " " + desc)
                         s_date = s_date or datetime.now(TZ)
-                        events.append({'category': 'water', 'title_sr': current_title, 'description_sr': desc, 'region': "Beograd", 'municipalities': detect_municipalities(current_title + " " + desc), 'start_time': s_date.replace(hour=8, minute=0), 'end_time': (e_date or s_date.replace(hour=23, minute=59)), 'source_url': url_plan, 'hash_id': hashlib.sha256(f"water_plan:{current_title}".encode()).hexdigest(), 'translation_status': 'pending'})
+                        events.append({'category': 'water', 'title_sr': current_title, 'description_sr': desc, 'region': "Beograd", 'municipalities': detect_municipalities(current_title + " " + desc), 'start_time': s_date.replace(hour=8, minute=0), 'end_time': (e_date or s_date.replace(hour=23, minute=59)), 'source_url': url_plan, 'hash_id': hashlib.sha256(f"water_plan:{current_title}".encode()).hexdigest(), 'translation_status': 'pending', 'update_start_time': True})
     except Exception as e:
         logging.error(f"Error scraping planirani-radovi: {e}")
 
@@ -341,25 +353,36 @@ async def scrape_water(session):
                 soup = BeautifulSoup(await resp.text(), 'lxml')
                 now = datetime.now(TZ)
                 today_str = now.strftime('%Y-%m-%d')
+                # The source lists one line per municipality+streets. Aggregate by
+                # municipality so a changing street list updates one event instead
+                # of creating a new one on every scrape.
+                faults = {}
                 for li in soup.select('div.kvr ul li, .toggle_content ul li'):
                     txt = li.get_text(separator=' ', strip=True)
-                    if ':' in txt:
-                        m_part, s_part = txt.split(':', 1)
-                        m_part, s_part = m_part.strip(), s_part.strip()
-                        if m_part and s_part:
-                            munis = detect_municipalities(m_part)
-                            events.append({
-                                'category': 'water',
-                                'title_sr': f"Kvar na vodovodu: {m_part}",
-                                'description_sr': f"Opština: {m_part}\nUlice bez vode: {s_part}",
-                                'region': "Beograd",
-                                'municipalities': munis,
-                                'start_time': now.replace(hour=8, minute=0, second=0),
-                                'end_time': now.replace(hour=23, minute=59, second=59),
-                                'source_url': url_kvarovi,
-                                'hash_id': hashlib.sha256(f"water_fault:{m_part}:{s_part[:30]}:{today_str}".encode()).hexdigest(),
-                                'translation_status': 'pending'
-                            })
+                    if ':' not in txt:
+                        continue
+                    m_part, s_part = txt.split(':', 1)
+                    m_part, s_part = m_part.strip(), s_part.strip()
+                    if not m_part or not s_part:
+                        continue
+                    streets = faults.setdefault(m_part, [])
+                    if s_part not in streets:
+                        streets.append(s_part)
+                for m_part, streets in faults.items():
+                    s_part = "; ".join(streets)
+                    events.append({
+                        'category': 'water',
+                        'title_sr': f"Kvar na vodovodu: {m_part}",
+                        'description_sr': f"Opština: {m_part}\nUlice bez vode: {s_part}",
+                        'region': "Beograd",
+                        'municipalities': detect_municipalities(m_part),
+                        'start_time': now.replace(hour=8, minute=0, second=0),
+                        'end_time': now.replace(hour=23, minute=59, second=59),
+                        'source_url': url_kvarovi,
+                        'hash_id': hashlib.sha256(f"water_fault:{m_part}:{today_str}".encode()).hexdigest(),
+                        'translation_status': 'pending',
+                        'update_start_time': True,
+                    })
     except Exception as e:
         logging.error(f"Error scraping kvarovi-na-mrezi: {e}")
 
@@ -377,6 +400,7 @@ async def scrape_water(session):
                         continue
                     desc = article.get_text(separator=' ', strip=True)
                     s_date, e_date = parse_dates(t_text + " " + desc)
+                    parsed_date = s_date is not None
                     s_date = s_date or datetime.now(TZ)
                     if not e_date: e_date = s_date.replace(hour=23, minute=59)
                     events.append({
@@ -389,7 +413,8 @@ async def scrape_water(session):
                         'end_time': e_date,
                         'source_url': url_vesti,
                         'hash_id': hashlib.sha256(f"water_vesti:{t_text[:50]}".encode()).hexdigest(),
-                        'translation_status': 'pending'
+                        'translation_status': 'pending',
+                        'update_start_time': parsed_date
                     })
     except Exception as e:
         logging.error(f"Error scraping vesti: {e}")
@@ -445,7 +470,8 @@ async def scrape_transport(session):
                                     'start_time': datetime.now(TZ),
                                     'end_time': datetime.now(TZ) + timedelta(days=2),
                                     'source_url': url,
-                                    'hash_id': hashlib.sha256(url.encode()).hexdigest()
+                                    'hash_id': hashlib.sha256(url.encode()).hexdigest(),
+                                    'update_start_time': True
                                 }
                         except Exception as e:
                             if attempt == 2:
@@ -491,8 +517,11 @@ async def scrape_traffic_official(session):
                     s_date, e_date = (s_pub or datetime.now(TZ)), None
                     excerpt_el = post.select_one('.civic-news-card__excerpt')
                     desc = excerpt_el.get_text(" ", strip=True) if excerpt_el else post.get_text(" ", strip=True)
+                    s_in = None
                     try:
                         async with session.get(href, headers=HEADERS, timeout=8) as in_resp:
+                            if in_resp.status != 200:
+                                raise RuntimeError(f"HTTP {in_resp.status}")
                             in_soup = BeautifulSoup(await in_resp.text(), 'lxml')
                             content_el = in_soup.select_one('.entry-content, article .content, article')
                             itxt = content_el.get_text(" ", strip=True) if content_el else in_soup.get_text(" ", strip=True)
@@ -506,7 +535,7 @@ async def scrape_traffic_official(session):
                     # Guard against dates picked from page footers/unrelated text.
                     if e_date and (e_date < s_date or e_date > s_date + timedelta(days=180)):
                         e_date = None
-                    events.append({'category': 'traffic', 'title_sr': t_text, 'description_sr': desc, 'region': "Beograd", 'municipalities': detect_municipalities(t_text), 'start_time': s_date.replace(hour=7, minute=0, second=0, microsecond=0), 'end_time': e_date, 'source_url': href, 'hash_id': hashlib.sha256(f"traffic:{t_text}:{s_date.date()}".encode()).hexdigest()})
+                    events.append({'category': 'traffic', 'title_sr': t_text, 'description_sr': desc, 'region': "Beograd", 'municipalities': detect_municipalities(t_text), 'start_time': s_date.replace(hour=7, minute=0, second=0, microsecond=0), 'end_time': e_date, 'source_url': href, 'hash_id': hashlib.sha256(f"traffic:{t_text}:{s_date.date()}".encode()).hexdigest(), 'update_start_time': bool(s_pub or s_in)})
         except Exception as e:
             logging.warning(f"Traffic list error {url}: {type(e).__name__}: {e}")
     return events
@@ -577,6 +606,7 @@ async def scrape_heating(session):
                 'end_time': start.replace(hour=23, minute=59, second=59),
                 'source_url': url,
                 'hash_id': hashlib.sha256(f"heat:{start.date()}".encode()).hexdigest(),
+                'update_start_time': True,
             })
     except Exception as e:
         logging.error(f"Heating error: {type(e).__name__}: {e}")
@@ -587,6 +617,9 @@ async def scrape_air_quality(session):
     events = []
     try:
         async with session.get(url, headers=HEADERS, timeout=15) as resp:
+            if resp.status != 200:
+                logging.warning(f"Air quality HTTP {resp.status}")
+                return events
             soup = BeautifulSoup(await resp.text(), 'lxml')
             now = datetime.now(TZ)
             today_str = now.strftime('%Y-%m-%d')
@@ -636,7 +669,8 @@ async def scrape_air_quality(session):
                         'end_time': now.replace(hour=23, minute=59, second=59),
                         'source_url': url,
                         'hash_id': hashlib.sha256(f"air_quality_{today_str}".encode()).hexdigest(),
-                        'translation_status': 'success'
+                        'translation_status': 'success',
+                        'update_start_time': True
                     })
                     
                 elif "NIVO UV ZRAČENJA" in text.upper():
@@ -674,92 +708,123 @@ async def scrape_air_quality(session):
                         'end_time': now.replace(hour=23, minute=59, second=59),
                         'source_url': url,
                         'hash_id': hashlib.sha256(f"uv_radiation_{today_str}".encode()).hexdigest(),
-                        'translation_status': 'success'
+                        'translation_status': 'success',
+                        'update_start_time': True
                     })
     except Exception as e:
         logging.error(f"Error scraping air quality: {e}")
     return events
 
-async def run_translator():
-    conn = await asyncpg.connect(DB_URL)
+async def translator_pass(conn):
     models = ["qwen/qwen3.8-27b", "openai/gpt-oss-120b"]
 
+    # A row left in 'processing' after a crash/restart would never be retried;
+    # put stale 'processing' rows back into the queue.
+    await conn.execute("""
+        UPDATE events
+        SET translation_status='pending', next_attempt_at=now()
+        WHERE translation_status='processing'
+          AND (next_attempt_at IS NULL OR next_attempt_at <= now())
+          AND created_at < now() - interval '10 minutes'
+    """)
+
+    # Queue: pending events ready for translation OR failed events within retry budget, past their backoff time
+    events = await conn.fetch("""
+        SELECT id, title_sr, description_sr, attempts
+        FROM events
+        WHERE translation_status IN ('pending', 'failed')
+          AND next_attempt_at IS NOT NULL AND next_attempt_at <= now()
+          AND attempts < $1
+        ORDER BY created_at ASC
+        LIMIT 10
+    """, MAX_TRANSLATION_ATTEMPTS)
+
+    for e in events:
+        if len(e['description_sr'] or "") > 10000:
+            logging.warning(f"Skipping translation for event {e['id']} due to length ({len(e['description_sr'])} chars > 10000)")
+            await conn.execute(
+                "UPDATE events SET translation_status='skipped', attempts=$1, next_attempt_at=NULL, last_error=$2 WHERE id=$3",
+                MAX_TRANSLATION_ATTEMPTS, "description too long (>10000 chars)", e['id'])
+            continue
+        logging.info(f"Translating event {e['id']}")
+        await conn.execute("UPDATE events SET translation_status='processing' WHERE id=$1", e['id'])
+        success = False
+        last_err = None
+
+        for model in models:
+            try:
+                t_ru, t_en, d_ru, d_en = await translate_event(e['title_sr'], e['description_sr'], model=model)
+
+                if t_ru and t_en and d_ru and d_en:
+                    await conn.execute("UPDATE events SET title_ru=$1, title_en=$2, description_ru=$3, description_en=$4, translation_status='success', attempts=0, next_attempt_at=NULL, last_error=NULL WHERE id=$5", t_ru, t_en, d_ru, d_en, e['id'])
+                    logging.info(f"Success with model {model} for event {e['id']}")
+                    success = True
+                    break # Exit model loop on success
+                else:
+                    raise Exception("Empty translation")
+            except Exception as ex:
+                err_msg = str(ex)
+                if "429" in err_msg or "rate_limit" in err_msg.lower():
+                    logging.warning(f"Model {model} rate limited (429) for event {e['id']}, will back off")
+                else:
+                    logging.error(f"Translation error with {model} for event {e['id']}: {ex}")
+                last_err = f"{model}: {err_msg}"
+
+        attempts_after = (e['attempts'] or 0) + 1
+        if not success:
+            delay = min(BASE_BACKOFF_SECONDS * (2 ** max(attempts_after - 1, 0)), MAX_BACKOFF_SECONDS)
+            next_attempt = datetime.now(TZ) + timedelta(seconds=delay)
+            new_status = 'dead' if attempts_after >= MAX_TRANSLATION_ATTEMPTS else 'failed'
+            await conn.execute("UPDATE events SET translation_status=$1, attempts=$2, last_error=$3, next_attempt_at=$4 WHERE id=$5",
+                               new_status, attempts_after, last_err, next_attempt, e['id'])
+            logging.info(f"Could not translate event {e['id']} with any model, attempts={attempts_after}, status={new_status}, next attempt in {delay:.0f}s")
+
+        await asyncio.sleep(30)
+
+async def run_translator():
     while True:
-        # A row left in 'processing' after a crash/restart would never be retried;
-        # put stale 'processing' rows back into the queue.
-        await conn.execute("""
-            UPDATE events
-            SET translation_status='pending', next_attempt_at=now()
-            WHERE translation_status='processing'
-              AND (next_attempt_at IS NULL OR next_attempt_at <= now())
-              AND created_at < now() - interval '10 minutes'
-        """)
-
-        # Queue: pending events ready for translation OR failed events within retry budget, past their backoff time
-        events = await conn.fetch("""
-            SELECT id, title_sr, description_sr, attempts
-            FROM events
-            WHERE translation_status IN ('pending', 'failed')
-              AND next_attempt_at IS NOT NULL AND next_attempt_at <= now()
-              AND attempts < $1
-            ORDER BY created_at ASC
-            LIMIT 10
-        """, MAX_TRANSLATION_ATTEMPTS)
-
-        for e in events:
-            if len(e['description_sr'] or "") > 10000:
-                logging.info(f"Skipping translation for event {e['id']} due to length (>10000 chars)")
-                await conn.execute("UPDATE events SET title_ru=$1, title_en=$2, description_ru=$3, description_en=$4, translation_status='success', attempts=0, next_attempt_at=NULL WHERE id=$5", e['title_sr'], e['title_sr'], e['description_sr'], e['description_sr'], e['id'])
-                continue
-            logging.info(f"Translating event {e['id']}")
-            await conn.execute("UPDATE events SET translation_status='processing' WHERE id=$1", e['id'])
-            success = False
-            last_err = None
-
-            for model in models:
-                try:
-                    t_ru, t_en, d_ru, d_en = await translate_event(e['title_sr'], e['description_sr'], model=model)
-
-                    if t_ru and t_en and d_ru and d_en:
-                        await conn.execute("UPDATE events SET title_ru=$1, title_en=$2, description_ru=$3, description_en=$4, translation_status='success', attempts=0, next_attempt_at=NULL, last_error=NULL WHERE id=$5", t_ru, t_en, d_ru, d_en, e['id'])
-                        logging.info(f"Success with model {model} for event {e['id']}")
-                        success = True
-                        break # Exit model loop on success
-                    else:
-                        raise Exception("Empty translation")
-                except Exception as ex:
-                    err_msg = str(ex)
-                    if "429" in err_msg or "rate_limit" in err_msg.lower():
-                        logging.warning(f"Model {model} rate limited (429) for event {e['id']}, will back off")
-                    else:
-                        logging.error(f"Translation error with {model} for event {e['id']}: {ex}")
-                    last_err = f"{model}: {err_msg}"
-
-            attempts_after = (e['attempts'] or 0) + 1
-            if not success:
-                delay = min(BASE_BACKOFF_SECONDS * (2 ** max(attempts_after - 1, 0)), MAX_BACKOFF_SECONDS)
-                next_attempt = datetime.now(TZ) + timedelta(seconds=delay)
-                await conn.execute("UPDATE events SET translation_status='failed', attempts=$1, last_error=$2, next_attempt_at=$3 WHERE id=$4", attempts_after, last_err, next_attempt, e['id'])
-                logging.info(f"Could not translate event {e['id']} with any model, attempts={attempts_after}, next attempt in {delay:.0f}s")
-
+        conn = None
+        try:
+            conn = await asyncpg.connect(DB_URL)
+            while True:
+                await translator_pass(conn)
+                await asyncio.sleep(60) # 1 minute interval
+        except Exception as e:
+            logging.error(f"Translator loop error: {type(e).__name__}: {e}; reconnecting in 30s")
             await asyncio.sleep(30)
-
-        await asyncio.sleep(60) # 1 minute interval
+        finally:
+            if conn is not None:
+                try:
+                    await conn.close()
+                except Exception:
+                    pass
 
 async def run_scraper():
-    conn = await asyncpg.connect(DB_URL)
-    async with aiohttp.ClientSession() as session:
-        while True:
-            logging.info("Scrape cycle starting...")
-            # connectivity is intentionally not collected: SBB/MTS/Yettel pages
-            # changed or return 404 (2026-12-04) and the category is not shown in UI.
-            tasks = [scrape_electricity(session), scrape_water(session), scrape_transport(session), scrape_traffic_official(session), scrape_heating(session), scrape_air_quality(session)]
-            results = await asyncio.gather(*tasks)
-            for sublist in results:
-                for e in sublist: await save_event(conn, e)
-            await conn.execute("""INSERT INTO system_stats (key, val_ts) VALUES ('last_scrape', CURRENT_TIMESTAMP) ON CONFLICT (key) DO UPDATE SET val_ts = CURRENT_TIMESTAMP""")
-            logging.info("Scrape cycle complete.")
-            await asyncio.sleep(600) # 10 minutes interval
+    while True:
+        conn = None
+        try:
+            conn = await asyncpg.connect(DB_URL)
+            async with aiohttp.ClientSession() as session:
+                while True:
+                    logging.info("Scrape cycle starting...")
+                    # connectivity is intentionally not collected: SBB/MTS/Yettel pages
+                    # changed or return 404 (2026-12-04) and the category is not shown in UI.
+                    tasks = [scrape_electricity(session), scrape_water(session), scrape_transport(session), scrape_traffic_official(session), scrape_heating(session), scrape_air_quality(session)]
+                    results = await asyncio.gather(*tasks)
+                    for sublist in results:
+                        for e in sublist: await save_event(conn, e)
+                    await conn.execute("""INSERT INTO system_stats (key, val_ts) VALUES ('last_scrape', CURRENT_TIMESTAMP) ON CONFLICT (key) DO UPDATE SET val_ts = CURRENT_TIMESTAMP""")
+                    logging.info("Scrape cycle complete.")
+                    await asyncio.sleep(600) # 10 minutes interval
+        except Exception as e:
+            logging.error(f"Scraper loop error: {type(e).__name__}: {e}; restarting in 60s")
+            await asyncio.sleep(60)
+        finally:
+            if conn is not None:
+                try:
+                    await conn.close()
+                except Exception:
+                    pass
 
 if __name__ == "__main__":
     loop = asyncio.get_event_loop()
