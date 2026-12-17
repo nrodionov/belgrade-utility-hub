@@ -3,8 +3,10 @@ from fastapi import FastAPI, Request, HTTPException
 from fastapi.responses import PlainTextResponse, JSONResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 from fastapi.staticfiles import StaticFiles
-import asyncio, asyncpg, os, pytz
+import asyncio, asyncpg, os, pytz, mimetypes
 from datetime import datetime, timedelta
+
+mimetypes.add_type("font/woff2", ".woff2")
 
 DB_URL = os.getenv("DATABASE_URL")
 TZ = pytz.timezone("Europe/Belgrade")
@@ -162,6 +164,7 @@ async def index(request: Request, category: str = None, municipality: str = None
         "current_lang": lang,
         "html_lang": HTML_LANG.get(lang, "ru"),
         "meta_desc": META_DESC[lang],
+        "public_base": public_base(request),
         "public_url": public_url(request),
         "municipalities": MUNICIPALITIES,
         "now": last_scrape_time.astimezone(TZ).strftime("%d.%m %H:%M"),

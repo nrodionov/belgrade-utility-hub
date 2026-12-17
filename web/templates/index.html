@@ -13,30 +13,13 @@
     <meta property="og:url" content="{{ public_url }}">
     <meta property="og:title" content="{{ full_title }}">
     <meta property="og:description" content="{{ meta_desc }}">
-    <meta property="og:image" content="https://cdn-icons-png.flaticon.com/512/3062/3062332.png">
+    <meta property="og:image" content="{{ public_base }}/static/og.png">
+    <meta name="twitter:card" content="summary_large_image">
 
-    <script src="https://cdn.tailwindcss.com"></script>
-    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css" rel="stylesheet">
-    <style>
-        @import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;600;800&display=swap');
-        body { background-color: #020617; color: #f8fafc; font-family: 'Plus Jakarta Sans', sans-serif; }
-        .card { background: linear-gradient(165deg, #0f172a 0%, #020617 100%); border: 1px solid rgba(255,255,255,0.05); transition: all 0.4s ease; }
-        .card:hover { border-color: #3b82f6; transform: translateY(-4px); }
-        .desc-text { white-space: pre-wrap; line-height: 1.8; color: #94a3b8; }
-        .sidebar-link.active { background: #1d4ed8; color: #fff; box-shadow: 0 10px 15px -3px rgba(29, 78, 216, 0.3); }
-        select { background-image: url("data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' fill='none' viewBox='0 0 20 20'%3e%3cpath stroke='%2394a3b8' stroke-linecap='round' stroke-linejoin='round' stroke-width='1.5' d='M6 8l4 4 4-4'/%3e%3c/svg%3e"); background-position: right 0.75rem center; background-repeat: no-repeat; background-size: 1.5em 1.5em; padding-right: 2.5rem; -webkit-appearance: none; appearance: none; }
-        .modal { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.8); backdrop-filter: blur(8px); z-index: 100; align-items: center; justify-content: center; padding: 2rem; }
-        .modal.active { display: flex; }
-        
-        /* Sidebar Mobile Overlay */
-        #mobile-overlay { display: none; }
-        #mobile-overlay.active { display: block; position: fixed; inset: 0; background: rgba(0,0,0,0.6); z-index: 40; backdrop-filter: blur(4px); }
-        
-        @media (max-width: 1024px) {
-            aside { transform: translateX(-100%); transition: transform 0.3s ease; z-index: 50; }
-            aside.active { transform: translateX(0); }
-        }
-    </style>
+    <link rel="stylesheet" href="/static/vendor/fontawesome/css/all.min.css">
+    <link rel="stylesheet" href="/static/fonts/fonts.css">
+    <link rel="stylesheet" href="/static/app.css">
+    <script src="/static/app.js" defer></script>
 </head>
 <body class="flex min-h-screen flex-col lg:flex-row">
     <!-- Mobile Header -->
@@ -45,12 +28,12 @@
             <div class="w-8 h-8 bg-blue-600 rounded-lg flex items-center justify-center shadow-lg shadow-blue-500/20"><i class="fas fa-city text-white text-sm"></i></div>
             <h1 class="text-sm font-black tracking-tighter uppercase leading-none text-white">{{ ui.title }}</h1>
         </div>
-        <button onclick="toggleSidebar()" class="w-10 h-10 flex items-center justify-center bg-white/5 rounded-xl text-slate-300 border border-white/10">
+        <button id="menu-toggle" type="button" aria-label="Menu" aria-controls="sidebar" aria-expanded="false" class="w-10 h-10 flex items-center justify-center bg-white/5 rounded-xl text-slate-300 border border-white/10">
             <i class="fas fa-bars"></i>
         </button>
     </header>
 
-    <div id="mobile-overlay" onclick="toggleSidebar()"></div>
+    <div id="mobile-overlay"></div>
 
     <aside id="sidebar" class="w-72 h-screen fixed p-8 border-r border-white/5 flex flex-col bg-[#020617]">
         <div class="hidden lg:flex items-center space-x-3 mb-10">
@@ -65,21 +48,21 @@
         </div>
         <nav class="space-y-2 flex-1 overflow-y-auto pr-2">
             {% for cat, icon, label, color in [
-                (None, 'layer-group', ui.all, 'blue'), 
-                ('electricity', 'plug', ui.elec, 'yellow'), 
-                ('water', 'faucet', ui.water, 'blue'), 
-                ('transport', 'bus-alt', ui.trans, 'indigo'),
-                ('traffic', 'car', ui.traffic, 'red'), 
-                ('heating', 'fire', ui.heat, 'orange'),
-                ('ecology', 'leaf', ui.eco, 'green')
+                (None, 'layer-group', ui.all, ''), 
+                ('electricity', 'plug', ui.elec, 'text-yellow-500'), 
+                ('water', 'faucet', ui.water, 'text-blue-500'), 
+                ('transport', 'bus-alt', ui.trans, 'text-indigo-500'),
+                ('traffic', 'car', ui.traffic, 'text-red-500'), 
+                ('heating', 'fire', ui.heat, 'text-orange-500'),
+                ('ecology', 'leaf', ui.eco, 'text-green-500')
             ] %}
             <a href="/?lang={{current_lang}}{% if cat %}&category={{cat}}{% endif %}{% if current_municipality %}&municipality={{current_municipality}}{% endif %}" class="sidebar-link flex items-center p-4 rounded-2xl transition-all font-semibold {{ 'active' if current_category == cat }}">
-                <i class="fas fa-{{icon}} mr-4 w-5 opacity-70 {{ 'text-'+color+'-500' if cat }}"></i>{{label}}
+                <i class="fas fa-{{icon}} mr-4 w-5 opacity-70 {{ color }}"></i>{{label}}
             </a>
             {% endfor %}
         </nav>
         <div class="mt-6 mb-6">
-            <button onclick="document.getElementById('sourcesModal').classList.add('active'); toggleSidebar(false);" class="w-full flex items-center justify-center p-3 rounded-2xl bg-white/5 border border-white/10 text-[10px] font-bold uppercase tracking-widest text-slate-400 hover:bg-white/10 transition-all">
+            <button id="sources-open" type="button" class="w-full flex items-center justify-center p-3 rounded-2xl bg-white/5 border border-white/10 text-[10px] font-bold uppercase tracking-widest text-slate-400 hover:bg-white/10 transition-all">
                 <i class="fas fa-info-circle mr-2"></i> {{ ui.about }}
             </button>
         </div>
@@ -88,7 +71,7 @@
 
     <main class="flex-1 p-4 md:p-8 lg:p-12 lg:ml-72 max-w-full lg:max-w-5xl">
         <div class="mb-8 md:mb-16">
-            <form method="get" action="/" id="muniForm"><input type="hidden" name="lang" value="{{ current_lang }}">{% if current_category %}<input type="hidden" name="category" value="{{ current_category }}">{% endif %}<select name="municipality" onchange="document.getElementById('muniForm').submit()" class="w-full bg-slate-900 border border-white/10 p-4 md:p-5 rounded-2xl md:rounded-3xl outline-none focus:border-blue-500/50 transition-all cursor-pointer text-slate-300 font-bold shadow-2xl text-base md:text-lg"><option value="">{{ ui.muni }}</option>{% for muni in municipalities %}<option value="{{ muni }}" {{ 'selected' if current_municipality == muni }}>{{ muni }}</option>{% endfor %}</select></form>
+            <form method="get" action="/" id="muniForm"><input type="hidden" name="lang" value="{{ current_lang }}">{% if current_category %}<input type="hidden" name="category" value="{{ current_category }}">{% endif %}<select name="municipality" aria-label="{{ ui.muni }}" class="w-full bg-slate-900 border border-white/10 p-4 md:p-5 rounded-2xl md:rounded-3xl outline-none focus:border-blue-500/50 transition-all cursor-pointer text-slate-300 font-bold shadow-2xl text-base md:text-lg"><option value="">{{ ui.muni }}</option>{% for muni in municipalities %}<option value="{{ muni }}" {{ 'selected' if current_municipality == muni }}>{{ muni }}</option>{% endfor %}</select></form>
         </div>
         <div class="space-y-6 md:space-y-12">
             {% if not events %}
@@ -123,7 +106,7 @@
                 </div>
                 <h2 class="text-xl md:text-3xl font-extrabold mb-4 md:mb-8 leading-tight tracking-tight text-white">{{ event.title }}</h2>
                 {% if event.description %}
-                <div class="desc-text text-sm md:text-base mb-6 md:mb-10 pl-4 md:pl-8 border-l-2 md:border-l-4 border-blue-600/30" style="white-space: pre-wrap; word-break: break-word;">{{ event.description }}</div>
+                <div class="desc-text text-sm md:text-base mb-6 md:mb-10 pl-4 md:pl-8 border-l-2 md:border-l-4 border-blue-600/30">{{ event.description }}</div>
                 {% endif %}
                 <div class="flex flex-col md:flex-row justify-between items-start md:items-center pt-6 md:pt-8 border-t border-white/5 text-xs md:text-sm space-y-4 md:space-y-0">
                     {% if event.region %}<div class="text-blue-400 font-bold flex items-center"><i class="fas fa-map-location-dot mr-3 text-lg opacity-70"></i>{{ event.region }}</div>{% endif %}
@@ -136,10 +119,10 @@
         </div>
     </main>
 
-    <div id="sourcesModal" class="modal" onclick="this.classList.remove('active')">
-        <div class="bg-slate-900 border border-white/10 p-8 md:p-12 rounded-[2rem] md:rounded-[3rem] max-w-2xl w-full relative" onclick="event.stopPropagation()">
-            <button onclick="document.getElementById('sourcesModal').classList.remove('active')" class="absolute top-6 right-6 md:top-8 md:right-8 text-slate-500 hover:text-white transition-colors text-2xl"><i class="fas fa-times"></i></button>
-            <h2 class="text-2xl md:text-3xl font-black mb-4 md:6">{{ ui.src_title }}</h2>
+    <div id="sourcesModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="sources-title">
+        <div id="sources-dialog" class="bg-slate-900 border border-white/10 p-8 md:p-12 rounded-[2rem] md:rounded-[3rem] max-w-2xl w-full relative">
+            <button id="sources-close" type="button" aria-label="Close" class="absolute top-6 right-6 md:top-8 md:right-8 text-slate-500 hover:text-white transition-colors text-2xl"><i class="fas fa-times"></i></button>
+            <h2 id="sources-title" class="text-2xl md:text-3xl font-black mb-4 md:6">{{ ui.src_title }}</h2>
             <p class="text-slate-400 mb-6 md:8 font-semibold leading-relaxed text-sm md:text-base">{{ ui.src_desc }}</p>
             <div class="space-y-4 md:space-y-6">
                 {% for label, desc, url in ui.src_list %}
@@ -154,23 +137,5 @@
             </div>
         </div>
     </div>
-
-    <script>
-        function toggleSidebar(force) {
-            const sidebar = document.getElementById('sidebar');
-            const overlay = document.getElementById('mobile-overlay');
-            const isActive = force !== undefined ? force : !sidebar.classList.contains('active');
-            
-            if (isActive) {
-                sidebar.classList.add('active');
-                overlay.classList.add('active');
-                document.body.style.overflow = 'hidden';
-            } else {
-                sidebar.classList.remove('active');
-                overlay.classList.remove('active');
-                document.body.style.overflow = '';
-            }
-        }
-    </script>
 </body>
 </html>
