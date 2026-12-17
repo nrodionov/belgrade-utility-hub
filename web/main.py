@@ -1,12 +1,11 @@
-from fastapi import FastAPI, Request
+from contextlib import asynccontextmanager
+from fastapi import FastAPI, Request, HTTPException
+from fastapi.responses import PlainTextResponse, JSONResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 from fastapi.staticfiles import StaticFiles
-import asyncpg, os, pytz
+import asyncio, asyncpg, os, pytz
 from datetime import datetime, timedelta
 
-app = FastAPI()
-app.mount("/static", StaticFiles(directory="static"), name="static")
-templates = Jinja2Templates(directory="templates")
 DB_URL = os.getenv("DATABASE_URL")
 TZ = pytz.timezone("Europe/Belgrade")
 
@@ -14,9 +13,20 @@ MUNICIPALITIES = ["Barajevo", "Čukarica", "Grocka", "Lazarevac", "Mladenovac", 
 MUNICIPALITIES_SR = ["Барајево", "Чукарица", "Гроцка", "Лазаревац", "Младеновац", "Нови Београд", "Обреновац", "Палилула", "Раковица", "Савски венац", "Сопот", "Стари град", "Сурчин", "Вождовац", "Врачар", "Земун", "Звездара"]
 MUNI_MAP = dict(zip(MUNICIPALITIES, MUNICIPALITIES_SR))
 
+CATEGORIES = {"electricity", "water", "transport", "traffic", "heating", "ecology"}
+CAT_KEY = {"electricity": "elec", "water": "water", "transport": "trans", "traffic": "traffic", "heating": "heat", "ecology": "eco"}
+HTML_LANG = {"ru": "ru", "en": "en", "srp": "sr-Cyrl", "srl": "sr-Latn"}
+
+META_DESC = {
+    "ru": "Мониторинг городских событий Белграда: отключения электричества и воды, изменения движения и качество воздуха.",
+    "en": "Monitoring urban events in Belgrade: power and water outages, traffic changes and air quality.",
+    "srp": "Праћење градских дешавања у Београду: искључења струје и воде, измене саобраћаја и квалитет ваздуха.",
+    "srl": "Praćenje gradskih dešavanja u Beogradu: isključenja struje i vode, izmene saobraćaja i kvalitet vazduha.",
+}
+
 UI_TRANSLATIONS = {
     "ru": {
-        "title": "БГ Монитор", "all": "Все ленты", "elec": "Свет", "water": "Вода", "trans": "Транспорт", "traffic": "Перекрытия", "heat": "Отопление", "eco": "Экология", "muni": "Все обштины", "last_upd": "Обновлено", "source": "Источник", "empty": "На ближайшие дни пусто", "about": "Об источниках",
+        "title": "БГ Монитор", "all": "Все ленты", "elec": "Свет", "water": "Вода", "trans": "Транспорт", "traffic": "Перекрытия", "heat": "Отопление", "eco": "Экология", "muni": "Все общины", "last_upd": "Обновлено", "source": "Источник", "empty": "На ближайшие дни пусто", "about": "Об источниках",
         "src_title": "Источники данных", "src_desc": "Все данные собираются автоматически из официальных городских служб:",
         "src_list": [
             ("Электричество", "EDS (Elektrodistribucija Srbije) - официальные плановые отключения.", "https://elektrodistribucija.rs/planirana-iskljucenja/planirana-bgd"),
@@ -69,40 +79,124 @@ UI_TRANSLATIONS = {
     }
 }
 
-@app.on_event("startup")
-async def startup(): app.pool = await asyncpg.create_pool(DB_URL)
+@asynccontextmanager
+async def lifespan(app):
+    app.pool = await asyncpg.create_pool(DB_URL, min_size=1, max_size=10)
+    try:
+        yield
+    finally:
+        await app.pool.close()
 
-@app.get("/")
+app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app.mount("/static", StaticFiles(directory="static"), name="static")
+templates = Jinja2Templates(directory="templates")
+
+
+def public_base(request: Request) -> str:
+    scheme = request.headers.get("x-forwarded-proto") or request.url.scheme
+    host = request.headers.get("host") or request.url.netloc
+    return f"{scheme}://{host}"
+
+
+def public_url(request: Request) -> str:
+    url = public_base(request) + request.url.path
+    if request.url.query:
+        url += "?" + request.url.query
+    return url
+
+
+@app.api_route("/", methods=["GET", "HEAD"])
 async def index(request: Request, category: str = None, municipality: str = None, lang: str = "ru"):
+    category = category or None
+    municipality = municipality or None
+    if category and category not in CATEGORIES:
+        raise HTTPException(status_code=404, detail="Unknown category")
+    if municipality and municipality not in MUNICIPALITIES:
+        raise HTTPException(status_code=404, detail="Unknown municipality")
+    if lang not in UI_TRANSLATIONS:
+        lang = "ru"
     now = datetime.now(TZ)
-    if lang not in UI_TRANSLATIONS: lang = "ru"
     ui = UI_TRANSLATIONS[lang]
     page_title = ui["title"]
     db_lang = "sr" if lang == "srp" else ("sl" if lang == "srl" else lang)
     extras = []
     if category:
-        cat_labels = {"electricity": ui["elec"], "water": ui["water"], "transport": ui["trans"], "traffic": ui["traffic"], "heating": ui["heat"], "ecology": ui["eco"]}
-        extras.append(cat_labels.get(category, category))
+        extras.append(ui[CAT_KEY[category]])
     if municipality:
         m_name = MUNI_MAP.get(municipality, municipality) if lang in ["ru", "srp"] else municipality
         extras.append(m_name)
     if extras:
         page_title = f"{page_title} ({' - '.join(extras)})"
-    end_of_period = (now.replace(hour=0, minute=0, second=0) + timedelta(days=4))
+    end_of_period = now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=4)
     async with app.pool.acquire() as conn:
         row_upd = await conn.fetchrow("SELECT val_ts FROM system_stats WHERE key = 'last_scrape'")
-        last_scrape_time = row_upd[0] if row_upd else now
+        last_scrape_time = row_upd[0] if row_upd and row_upd[0] else now
         base_query = "SELECT * FROM events WHERE (end_time >= $1 OR (end_time IS NULL AND start_time >= $1 - interval '5 days')) AND (start_time < $2)"
         args = [now, end_of_period]
-        if category: base_query += f" AND category = ${len(args)+1}"; args.append(category)
-        if municipality: base_query += f" AND ${len(args)+1} = ANY(municipality)"; args.append(municipality)
+        if category:
+            base_query += f" AND category = ${len(args)+1}"
+            args.append(category)
+        if municipality:
+            base_query += f" AND ${len(args)+1} = ANY(municipality)"
+            args.append(municipality)
         base_query += " ORDER BY start_time ASC"
         rows = await conn.fetch(base_query, *args)
     events = []
     for row in rows:
         e = dict(row)
-        e['title'], e['description'] = (e.get(f'title_{db_lang}') or e['title_sr']), (e.get(f'description_{db_lang}') or e['description_sr'])
-        e['display_date'], e['display_time'] = e['start_time'].astimezone(TZ).strftime("%d.%m.%Y"), e['start_time'].astimezone(TZ).strftime("%H:%M")
+        e['title'] = e.get(f'title_{db_lang}') or e['title_sr']
+        e['description'] = e.get(f'description_{db_lang}') or e.get('description_sr') or ""
+        e['region'] = e.get('region') or ""
+        if e.get('source_url') and not e['source_url'].startswith(("http://", "https://")):
+            e['source_url'] = None
+        cat_key = CAT_KEY.get(e['category'])
+        e['category_label'] = ui[cat_key] if cat_key else e['category']
+        e['display_date'] = e['start_time'].astimezone(TZ).strftime("%d.%m.%Y")
+        e['display_time'] = e['start_time'].astimezone(TZ).strftime("%H:%M")
         e['is_today'] = e['start_time'].astimezone(TZ).date() == now.date()
         events.append(e)
-    return templates.TemplateResponse(request=request, name="index.html", context={"events": events, "current_category": category, "current_municipality": municipality, "current_lang": lang, "municipalities": MUNICIPALITIES, "now": last_scrape_time.astimezone(TZ).strftime("%d.%m %H:%M"), "ui": ui, "full_title": page_title})
+    return templates.TemplateResponse(request=request, name="index.html", context={
+        "events": events,
+        "current_category": category,
+        "current_municipality": municipality,
+        "current_lang": lang,
+        "html_lang": HTML_LANG.get(lang, "ru"),
+        "meta_desc": META_DESC[lang],
+        "public_url": public_url(request),
+        "municipalities": MUNICIPALITIES,
+        "now": last_scrape_time.astimezone(TZ).strftime("%d.%m %H:%M"),
+        "ui": ui,
+        "full_title": page_title,
+    })
+
+
+@app.get("/health")
+async def health():
+    try:
+        async with app.pool.acquire() as conn:
+            await asyncio.wait_for(conn.fetchval("SELECT 1"), timeout=5)
+        return {"status": "ok"}
+    except Exception:
+        return JSONResponse({"status": "error"}, status_code=503)
+
+
+@app.get("/robots.txt", response_class=PlainTextResponse)
+async def robots(request: Request):
+    return f"User-agent: *\nAllow: /\nSitemap: {public_base(request)}/sitemap.xml\n"
+
+
+@app.get("/sitemap.xml")
+async def sitemap(request: Request):
+    base = public_base(request)
+    urls = [base + "/"]
+    urls += [f"{base}/?lang={l}" for l in ("srp", "srl", "ru", "en")]
+    urls += [f"{base}/?category={c}" for c in sorted(CATEGORIES)]
+    body = '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+    body += "".join(f"  <url><loc>{u}</loc></url>\n" for u in urls)
+    body += "</urlset>\n"
+    return Response(content=body, media_type="application/xml")
+
+
+@app.get("/favicon.ico")
+async def favicon():
+    return RedirectResponse(url="/static/favicon.svg", status_code=301)

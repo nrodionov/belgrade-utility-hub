@@ -1,15 +1,16 @@
 <!DOCTYPE html>
-<html lang="{{ current_lang }}" class="dark">
+<html lang="{{ html_lang }}" class="dark">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{{ full_title }}</title>
-    <meta name="description" content="Monitoring urbanih dešavanja u Beogradu: isključenja struje, vode, izmene saobraćaja i ekologija.">
+    <meta name="description" content="{{ meta_desc }}">
+    <link rel="canonical" href="{{ public_url }}">
     <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
     
     <!-- OpenGraph / Facebook / Telegram -->
     <meta property="og:type" content="website">
-    <meta property="og:url" content="{{ request.url }}">
+    <meta property="og:url" content="{{ public_url }}">
     <meta property="og:title" content="{{ full_title }}">
     <meta property="og:description" content="Pratite isključenja struje, vode, grejanja i izmene saobraćaja u realnom vremenu za sve opštine Beograda.">
     <meta property="og:image" content="https://cdn-icons-png.flaticon.com/512/3062/3062332.png">
@@ -107,7 +108,7 @@
                             {% elif event.category == 'traffic' %}bg-red-500/10 text-red-500
                             {% elif event.category == 'heating' %}bg-orange-500/10 text-orange-400
                             {% elif event.category == 'ecology' %}bg-green-500/10 text-green-400
-                            {% else %}bg-slate-500/10 text-slate-400{% endif %}">{{ event.category }}</span>
+                            {% else %}bg-slate-500/10 text-slate-400{% endif %}">{{ event.category_label }}</span>
                         <span class="text-slate-500 font-bold text-[10px] md:text-xs">{{ event.display_time }}</span>
                     </div>
                     {% if event.municipality %}
@@ -115,16 +116,20 @@
                         {% if current_municipality and current_municipality in event.municipality %}
                             {{ current_municipality }}
                         {% else %}
-                            {{ event.municipality[0] }}
+                            {{ event.municipality[0] }}{% if event.municipality|length > 1 %} <span class="opacity-60">+{{ event.municipality|length - 1 }}</span>{% endif %}
                         {% endif %}
                     </div>
                     {% endif %}
                 </div>
                 <h2 class="text-xl md:text-3xl font-extrabold mb-4 md:mb-8 leading-tight tracking-tight text-white">{{ event.title }}</h2>
+                {% if event.description %}
                 <div class="desc-text text-sm md:text-base mb-6 md:mb-10 pl-4 md:pl-8 border-l-2 md:border-l-4 border-blue-600/30" style="white-space: pre-wrap; word-break: break-word;">{{ event.description }}</div>
+                {% endif %}
                 <div class="flex flex-col md:flex-row justify-between items-start md:items-center pt-6 md:pt-8 border-t border-white/5 text-xs md:text-sm space-y-4 md:space-y-0">
-                    <div class="text-blue-400 font-bold flex items-center"><i class="fas fa-map-location-dot mr-3 text-lg opacity-70"></i>{{ event.region }}</div>
-                    <a href="{{ event.source_url }}" target="_blank" class="w-full md:w-auto text-center bg-white/5 hover:bg-white/10 text-white px-6 py-3 rounded-xl md:rounded-2xl transition-all text-[10px] md:text-xs font-bold uppercase tracking-widest border border-white/5">{{ ui.source }} <i class="fas fa-external-link-alt ml-2 opacity-50"></i></a>
+                    {% if event.region %}<div class="text-blue-400 font-bold flex items-center"><i class="fas fa-map-location-dot mr-3 text-lg opacity-70"></i>{{ event.region }}</div>{% endif %}
+                    {% if event.source_url %}
+                    <a href="{{ event.source_url }}" target="_blank" rel="noopener noreferrer" class="w-full md:w-auto text-center bg-white/5 hover:bg-white/10 text-white px-6 py-3 rounded-xl md:rounded-2xl transition-all text-[10px] md:text-xs font-bold uppercase tracking-widest border border-white/5">{{ ui.source }} <i class="fas fa-external-link-alt ml-2 opacity-50"></i></a>
+                    {% endif %}
                 </div>
             </div>
             {% endfor %}
@@ -141,7 +146,7 @@
                 <div class="flex items-start space-x-4">
                     <div class="mt-1.5 w-2 h-2 rounded-full bg-blue-500 shadow-lg shadow-blue-500/50"></div>
                     <div>
-                        <a href="{{ url }}" target="_blank" class="text-white font-black text-xs md:text-sm uppercase tracking-wider mb-1 hover:text-blue-400 transition-colors block">{{ label }} <i class="fas fa-external-link-alt text-[8px] md:text-[10px] opacity-50 ml-1"></i></a>
+                        <a href="{{ url }}" target="_blank" rel="noopener noreferrer" class="text-white font-black text-xs md:text-sm uppercase tracking-wider mb-1 hover:text-blue-400 transition-colors block">{{ label }} <i class="fas fa-external-link-alt text-[8px] md:text-[10px] opacity-50 ml-1"></i></a>
                         <div class="text-slate-400 text-xs md:text-sm leading-relaxed">{{ desc }}</div>
                     </div>
                 </div>
