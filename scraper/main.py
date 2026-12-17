@@ -12,7 +12,7 @@ GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 TZ = ZoneInfo("Europe/Belgrade")
 
 # Initialize Groq client. Direct (trust_env=False) requests to api.groq.com now
-# get HTTP 403 from Groq; the proxy (v.ss.ru:8888) works, so keep trust_env on.
+# get HTTP 403 from Groq; the configured proxy works, so keep trust_env on.
 groq_client = Groq(api_key=GROQ_API_KEY, http_client=httpx.Client(trust_env=True, timeout=30)) if GROQ_API_KEY else None
 
 # Translation retry policy: max attempts per event, exponential backoff base/cap (seconds)

@@ -9,7 +9,7 @@ services:
       HTTP_PROXY: ${HTTP_PROXY}
       HTTPS_PROXY: ${HTTPS_PROXY}
       POSTGRES_USER: ${POSTGRES_USER:-belgrade_user}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-belgrade_password}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
       POSTGRES_DB: ${POSTGRES_DB:-belgrade_monitor}
       TZ: ${TZ:-Europe/Belgrade}
     volumes:
