@@ -44,8 +44,6 @@ REDUNDANT_PHRASES = [
     r'Pročitajte više', r'Saznajte više', r'Read more'
 ]
 
-CONNECTIVITY_KEYWORDS = ["internet", "mreža", "mreži", "prekid", "smetnje", "radovi", "modernizacija", "5g", "optika"]
-
 MONTHS_MAP = {"jan": 1, "feb": 2, "mar": 3, "apr": 4, "maj": 5, "jun": 6, "jul": 7, "avg": 8, "sep": 9, "okt": 10, "nov": 11, "dec": 12}
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
@@ -538,41 +536,6 @@ async def scrape_traffic_official(session):
                     events.append({'category': 'traffic', 'title_sr': t_text, 'description_sr': desc, 'region': "Beograd", 'municipalities': detect_municipalities(t_text), 'start_time': s_date.replace(hour=7, minute=0, second=0, microsecond=0), 'end_time': e_date, 'source_url': href, 'hash_id': hashlib.sha256(f"traffic:{t_text}:{s_date.date()}".encode()).hexdigest(), 'update_start_time': bool(s_pub or s_in)})
         except Exception as e:
             logging.warning(f"Traffic list error {url}: {type(e).__name__}: {e}")
-    return events
-
-async def scrape_connectivity(session):
-    urls = [
-        ("https://sbb.rs/podrska/vesti-i-informacije/", "SBB"),
-        ("https://mts.rs/Vesti", "MTS"),
-        ("https://www.yettel.rs/sr/privatni/podrska/vesti", "Yettel")
-    ]
-    events = []
-    for url, provider in urls:
-        try:
-            async with session.get(url, headers=HEADERS, timeout=15) as resp:
-                soup = BeautifulSoup(await resp.text(), 'lxml')
-                items = soup.find_all(['article', 'div'], class_=re.compile(r'post|news|item', re.I))
-                for item in items[:10]:
-                    title_tag = item.find(['h2', 'h3', 'h4', 'a'], class_=re.compile(r'title', re.I))
-                    if not title_tag: continue
-                    t_text = title_tag.get_text(strip=True)
-                    if any(kw.lower() in t_text.lower() for kw in CONNECTIVITY_KEYWORDS):
-                        link = title_tag['href'] if title_tag.name == 'a' and title_tag.has_attr('href') else url
-                        if link.startswith('/'): link = "/".join(url.split('/')[:3]) + link
-                        s_date, _ = parse_dates(item.get_text())
-                        s_date = s_date or datetime.now(TZ)
-                        events.append({
-                            'category': 'connectivity',
-                            'title_sr': f"Internet ({provider}): {t_text}",
-                            'description_sr': f"Obaveštenje operatera {provider} o radovima ili smetnjama na mreži.",
-                            'region': "Beograd",
-                            'municipalities': detect_municipalities(t_text),
-                            'start_time': s_date,
-                            'end_time': s_date + timedelta(days=1),
-                            'source_url': link,
-                            'hash_id': hashlib.sha256(f"conn:{provider}:{t_text}:{s_date.date()}".encode()).hexdigest()
-                        })
-        except: pass
     return events
 
 async def scrape_heating(session):

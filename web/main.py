@@ -3,6 +3,7 @@ from fastapi import FastAPI, Request, HTTPException
 from fastapi.responses import PlainTextResponse, JSONResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 from fastapi.staticfiles import StaticFiles
+from starlette.exceptions import HTTPException as StarletteHTTPException
 import asyncio, asyncpg, os, pytz, mimetypes
 from datetime import datetime, timedelta
 
@@ -133,7 +134,12 @@ async def index(request: Request, category: str = None, municipality: str = None
     async with app.pool.acquire() as conn:
         row_upd = await conn.fetchrow("SELECT val_ts FROM system_stats WHERE key = 'last_scrape'")
         last_scrape_time = row_upd[0] if row_upd and row_upd[0] else now
-        base_query = "SELECT * FROM events WHERE (end_time >= $1 OR (end_time IS NULL AND start_time >= $1 - interval '5 days')) AND (start_time < $2)"
+        base_query = """SELECT category, title_sr, description_sr, title_ru, description_ru,
+                               title_en, description_en, title_sl, description_sl,
+                               region, municipality, start_time, source_url
+                        FROM events
+                        WHERE (end_time >= $1 OR (end_time IS NULL AND start_time >= $1 - interval '5 days'))
+                          AND (start_time < $2)"""
         args = [now, end_of_period]
         if category:
             base_query += f" AND category = ${len(args)+1}"
@@ -171,6 +177,21 @@ async def index(request: Request, category: str = None, municipality: str = None
         "ui": ui,
         "full_title": page_title,
     })
+
+
+@app.exception_handler(StarletteHTTPException)
+async def http_exception_handler(request: Request, exc: StarletteHTTPException):
+    if exc.status_code == 404:
+        lang = request.query_params.get("lang", "ru")
+        if lang not in UI_TRANSLATIONS:
+            lang = "ru"
+        return templates.TemplateResponse(
+            request=request,
+            name="404.html",
+            context={"ui": UI_TRANSLATIONS[lang], "lang": HTML_LANG.get(lang, "ru")},
+            status_code=404,
+        )
+    return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
 
 
 @app.get("/health")

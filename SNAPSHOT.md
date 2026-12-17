@@ -19,7 +19,7 @@ Both production (`https://bg.ss.ru`) and development (`https://hm.ss.ru`) enviro
 
 ### Database
 - **Host**: `db` (internal container name).
-- **Credentials**: `belgrade_user:belgrade_password@db:5432/belgrade_monitor` (configured in `.env`).
+- **Credentials**: configured in `.env` (never commit secrets; see `.env.example`).
 
 ## Recovery Procedure
 If the scraper or web services become unstable:

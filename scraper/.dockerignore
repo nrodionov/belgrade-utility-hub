@@ -1,0 +1,4 @@
+__pycache__/
+*.pyc
+debug_transport.py
+test_bgprevoz_detail.py

@@ -20,7 +20,7 @@ Replaced Google Translate with **Groq API** for event translation from Serbian t
 
 #### 2. Translation Function (`scraper/main.py`)
 - **Before**: Used `GoogleTranslator` from `deep-translator`
-- **After**: Uses Groq API with `llama-3.1-70b-versatile` model
+- **After**: Uses Groq API with `qwen/qwen3.8-27b` model
 
 #### 3. Key Improvements
 - **Toponyms preserved**: Municipalities, street names, landmarks stay in Serbian
@@ -81,7 +81,7 @@ CRITICAL RULES:
     
     # 3. Call Groq API
     response = groq_client.chat.completions.create(
-        model="llama-3.1-70b-versatile",  # Fast and high quality
+        model="qwen/qwen3.8-27b",  # Fast and high quality
         messages=[
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": text[:4000]}
@@ -223,13 +223,13 @@ If you want to experiment with different models:
 
 ```python
 # Faster, smaller model (good for simple texts)
-model="llama-3.1-8b-instant"
+model="openai/gpt-oss-120b"
 
 # Current (balanced speed/quality)
-model="llama-3.1-70b-versatile"
+model="qwen/qwen3.8-27b"
 
 # Highest quality (slower, probably overkill)
-model="llama-3.1-405b-reasoning"
+model="openai/gpt-oss-120b"
 ```
 
 ### Next Steps
