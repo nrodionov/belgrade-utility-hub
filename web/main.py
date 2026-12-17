@@ -17,6 +17,7 @@ MUNICIPALITIES_SR = ["Барајево", "Чукарица", "Гроцка", "Л
 MUNI_MAP = dict(zip(MUNICIPALITIES, MUNICIPALITIES_SR))
 
 CATEGORIES = {"electricity", "water", "transport", "traffic", "heating", "ecology"}
+CATEGORY_ORDER = ["electricity", "water", "transport", "traffic", "heating", "ecology"]
 CAT_KEY = {"electricity": "elec", "water": "water", "transport": "trans", "traffic": "traffic", "heating": "heat", "ecology": "eco"}
 HTML_LANG = {"ru": "ru", "en": "en", "srp": "sr-Cyrl", "srl": "sr-Latn"}
 
@@ -163,6 +164,9 @@ async def index(request: Request, category: str = None, municipality: str = None
         e['display_time'] = e['start_time'].astimezone(TZ).strftime("%H:%M")
         e['is_today'] = e['start_time'].astimezone(TZ).date() == now.date()
         events.append(e)
+    # Keep the feed grouped in the same order as the sidebar menu.
+    order = {cat: idx for idx, cat in enumerate(CATEGORY_ORDER)}
+    events.sort(key=lambda e: (order.get(e['category'], len(order)), e['start_time']))
     return templates.TemplateResponse(request=request, name="index.html", context={
         "events": events,
         "current_category": category,
