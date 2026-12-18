@@ -25,6 +25,12 @@ HEADERS = {
     "Pragma": "no-cache"
 }
 
+# Per-source scrape success, filled by the scrapers and persisted to
+# system_stats as last_scrape_<category> after each cycle. Zabbix alerts on
+# staleness of this heartbeat instead of new-row counts, because a quiet day
+# legitimately produces no new events.
+SCRAPE_OK = {}
+
 MUNICIPALITIES = ["Barajevo", "Čukarica", "Grocka", "Lazarevac", "Mladenovac", "Novi Beograd", "Obrenovac", "Palilula", "Rakovica", "Savski venac", "Sopot", "Stari grad", "Surčin", "Voždovac", "Vračar", "Zemun", "Zvezdara"]
 MUNICIPALITIES_SR = ["Барајево", "Чукарица", "Гроцка", "Лазаревац", "Младеновац", "Нови Београд", "Обреновац", "Палилула", "Раковица", "Савски венац", "Сопот", "Стари град", "Сурчин", "Вождовац", "Врачар", "Земун", "Звездара"]
 
@@ -299,7 +305,9 @@ async def scrape_electricity(session):
 
 async def scrape_water(session):
     events = []
-    
+    ok_sources = 0
+    mark = len(events)
+
     # 1. Scrape planirani-radovi
     url_plan = "https://www.bvk.rs/planirani-radovi/"
     try:
@@ -342,6 +350,9 @@ async def scrape_water(session):
                         events.append({'category': 'water', 'title_sr': current_title, 'description_sr': desc, 'region': "Beograd", 'municipalities': detect_municipalities(current_title + " " + desc), 'start_time': s_date.replace(hour=8, minute=0), 'end_time': (e_date or s_date.replace(hour=23, minute=59)), 'source_url': url_plan, 'hash_id': hashlib.sha256(f"water_plan:{current_title}".encode()).hexdigest(), 'translation_status': 'pending', 'update_start_time': True})
     except Exception as e:
         logging.error(f"Error scraping planirani-radovi: {e}")
+    if len(events) > mark:
+        ok_sources += 1
+        mark = len(events)
 
     # 2. Scrape kvarovi-na-mrezi
     url_kvarovi = "https://www.bvk.rs/kvarovi-na-mrezi/"
@@ -383,6 +394,9 @@ async def scrape_water(session):
                     })
     except Exception as e:
         logging.error(f"Error scraping kvarovi-na-mrezi: {e}")
+    if len(events) > mark:
+        ok_sources += 1
+        mark = len(events)
 
     # 3. Scrape vesti (news / announcements)
     url_vesti = "https://www.bvk.rs/vesti/"
@@ -416,7 +430,17 @@ async def scrape_water(session):
                     })
     except Exception as e:
         logging.error(f"Error scraping vesti: {e}")
+    if len(events) > mark:
+        ok_sources += 1
+        mark = len(events)
 
+    if ok_sources:
+        SCRAPE_OK['water'] = ok_sources
+    else:
+        SCRAPE_OK.pop('water', None)
+        logging.warning("Water scrape: no source returned usable rows; heartbeat not updated")
+    if ok_sources < 3:
+        logging.warning(f"Water scrape: only {ok_sources}/3 sources returned usable rows")
     return events
 
 async def scrape_transport(session):
@@ -776,6 +800,10 @@ async def run_scraper():
                     results = await asyncio.gather(*tasks)
                     for sublist in results:
                         for e in sublist: await save_event(conn, e)
+                    for src, ok in SCRAPE_OK.items():
+                        if not ok:
+                            continue
+                        await conn.execute("""INSERT INTO system_stats (key, val_ts) VALUES ($1, CURRENT_TIMESTAMP) ON CONFLICT (key) DO UPDATE SET val_ts = CURRENT_TIMESTAMP""", f"last_scrape_{src}")
                     await conn.execute("""INSERT INTO system_stats (key, val_ts) VALUES ('last_scrape', CURRENT_TIMESTAMP) ON CONFLICT (key) DO UPDATE SET val_ts = CURRENT_TIMESTAMP""")
                     logging.info("Scrape cycle complete.")
                     await asyncio.sleep(600) # 10 minutes interval
